@@ -42,7 +42,9 @@ pub(crate) fn favorite_track_songs(result: &serde_json::Value) -> Vec<Child> {
         .unwrap_or_default()
 }
 
-fn fetch_favorites() -> super::BoxedTryFuture<
+// The three favorites lists (albums, artists, tracks), each as
+// { items: [{ created, item }] }.
+pub(crate) fn fetch_favorites() -> super::BoxedTryFuture<
     (serde_json::Value, serde_json::Value, serde_json::Value),
     (),
 > {
