@@ -184,15 +184,7 @@ impl TidalClient {
         // A 1000-item page answers in the same ~0.5 s as a 100-item one,
         // so most libraries land in one request; the parallel walk only
         // kicks in above that.
-        let items = super::v1_pages_parallel(
-            client,
-            &path,
-            &client.meta_cache,
-            &[("order", "DATE"), ("orderDirection", "DESC")],
-            1000,
-            8,
-        )
-        .await?;
+        let items = super::favorites::favorites_v1_entries(client, &path).await?;
         Ok(serde_json::json!({ "items": items }))
     }
 }
