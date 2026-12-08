@@ -10,9 +10,47 @@ use crate::navidrome::params::QueryParams;
 use super::{fail, ok};
 use crate::tidal::mapping::{album_from_tidal, artist_from_tidal, search_items, song_from_track};
 
-// Run the Tidal search and slice each section by its count/offset.
-// Ok(None) is an empty query, which yields empty results without a
-// search. Err carries the (code, message) for the failure.
+// One count/offset page of a search section. Subsonic defaults the
+// count to 20 and the offset to 0.
+fn page<'a>(
+    items: impl Iterator<Item = &'a Value>,
+    count: Option<u32>,
+    offset: Option<u32>,
+) -> Vec<Value> {
+    items
+        .skip(offset.unwrap_or(0) as usize)
+        .take(count.unwrap_or(20) as usize)
+        .cloned()
+        .collect()
+}
+
+// The bare items of a favorites list ({ items: [{ created, item }] }).
+fn favorite_items(list: &Value) -> impl Iterator<Item = &Value> {
+    list["items"].as_array().into_iter().flatten().map(|e| &e["item"])
+}
+
+// The sections of an empty query: the user's Tidal collection. OpenSubsonic
+// defines an empty search3 query as "everything on the server", and
+// clients that mirror the library (Rufin, Symfonium, ...) page through
+// it that way. The whole Tidal catalog cannot be listed, so the library
+// here is what the user has favorited.
+fn collection_parts(
+    q: &QueryParams,
+    albums: &Value,
+    artists: &Value,
+    tracks: &Value,
+) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
+    (
+        page(favorite_items(artists), q.artist_count, q.artist_offset),
+        page(favorite_items(albums), q.album_count, q.album_offset),
+        page(favorite_items(tracks), q.song_count, q.song_offset),
+    )
+}
+
+// Run the Tidal search and slice each section by its count/offset. An
+// empty query lists the user's favorites instead. Ok(None) is an
+// empty query that asked for no section at all, answered without a
+// fetch. Err carries the (code, message) for the failure.
 async fn search_parts(
     q: &QueryParams,
 ) -> Result<Option<(Vec<Value>, Vec<Value>, Vec<Value>)>, (u32, String)> {
@@ -20,7 +58,15 @@ async fn search_parts(
         return Err((10, "Required parameter missing".into()));
     };
     if query.trim().is_empty() {
-        return Ok(None);
+        if [q.artist_count, q.album_count, q.song_count] == [Some(0); 3] {
+            return Ok(None);
+        }
+        return match super::favorites::fetch_favorites().await {
+            Ok((albums, artists, tracks)) => {
+                Ok(Some(collection_parts(q, &albums, &artists, &tracks)))
+            }
+            Err(()) => Err((0, "Favorites unavailable".into())),
+        };
     }
     let result = match crate::tidal::client().search(query).await {
         Ok(v) => v,
@@ -30,14 +76,7 @@ async fn search_parts(
         }
     };
     let slice = |section: &str, count: Option<u32>, offset: Option<u32>| {
-        let count = count.unwrap_or(20) as usize;
-        let offset = offset.unwrap_or(0) as usize;
-        search_items(&result, section)
-            .into_iter()
-            .skip(offset)
-            .take(count)
-            .cloned()
-            .collect::<Vec<_>>()
+        page(search_items(&result, section).into_iter(), count, offset)
     };
     Ok(Some((
         slice("artists", q.artist_count, q.artist_offset),
@@ -92,4 +131,53 @@ pub async fn search2(q: QueryParams) -> Result<warp::reply::Json, warp::Rejectio
             song: songs.iter().filter_map(song_from_track).collect(),
         },
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn list(ids: &[u64]) -> Value {
+        json!({ "items": ids.iter().map(|id| json!({
+            "created": "2026-01-01T00:00:00.000+0000",
+            "item": { "id": id },
+        })).collect::<Vec<_>>() })
+    }
+
+    fn ids(items: &[Value]) -> Vec<u64> {
+        items.iter().filter_map(|v| v["id"].as_u64()).collect()
+    }
+
+    #[test]
+    fn an_empty_query_pages_through_the_collection() {
+        // The library mirror call: songs only, second page of two.
+        let q = QueryParams {
+            query: Some(String::new()),
+            artist_count: Some(0),
+            album_count: Some(0),
+            song_count: Some(2),
+            song_offset: Some(2),
+            ..Default::default()
+        };
+        let (artists, albums, songs) =
+            collection_parts(&q, &list(&[10, 11]), &list(&[20]), &list(&[1, 2, 3, 4, 5]));
+        assert!(artists.is_empty());
+        assert!(albums.is_empty());
+        assert_eq!(ids(&songs), [3, 4]);
+    }
+
+    #[test]
+    fn an_empty_query_defaults_to_twenty_per_section() {
+        let q = QueryParams {
+            query: Some(String::new()),
+            ..Default::default()
+        };
+        let many: Vec<u64> = (1..=30).collect();
+        let (artists, albums, songs) =
+            collection_parts(&q, &list(&[20, 21]), &list(&many), &list(&[]));
+        assert_eq!(artists.len(), 20);
+        assert_eq!(ids(&albums), [20, 21]);
+        assert!(songs.is_empty());
+    }
 }
