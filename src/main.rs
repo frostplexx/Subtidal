@@ -101,8 +101,7 @@ async fn main() {
         std::process::exit(0);
     }
 
-    let cmd = subcommand();
-    if cmd.as_deref() == Some("logout") {
+    if subcommand().as_deref() == Some("logout") {
         logout();
     }
 
@@ -120,7 +119,7 @@ async fn main() {
 
     let client = TidalClient::new(&settings);
 
-    if cmd.as_deref() == Some("login") {
+    if subcommand().as_deref() == Some("login") {
         match client.login().await {
             Ok(()) => std::process::exit(0),
             Err(e) => {
