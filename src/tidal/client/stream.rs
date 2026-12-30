@@ -609,7 +609,17 @@ fn attr(attrs: &str, name: &str) -> Option<String> {
     };
     let rest = &attrs[start..];
     let end = rest.find('"')?;
-    Some(rest[..end].to_string())
+    // Attribute values are XML-escaped. Signed segment URLs carry several
+    // query params, so an undecoded `&amp;` breaks the signature (403).
+    // `&amp;` goes last so that `&amp;lt;` decodes to `&lt;`, not `<`.
+    Some(
+        rest[..end]
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&"),
+    )
 }
 
 // A hostile or malformed manifest must not be able to make this
@@ -958,6 +968,14 @@ mod dash_tests {
     // with $Number$, and a SegmentTimeline whose `r` compresses the
     // repeated middle segments.
     const MPD: &str = r#"<?xml version='1.0' encoding='UTF-8'?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" minBufferTime="PT3.993S" mediaPresentationDuration="PT3M42.013S"><Period id="0"><AdaptationSet id="0" contentType="audio" mimeType="audio/mp4" lang="und"><Role schemeIdUri="urn:mpeg:dash:role:2011" value="main"/><Representation id="FLAC,44100,16" codecs="flac" bandwidth="863212" audioSamplingRate="44100"><AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="2"/><SegmentTemplate timescale="44100" initialization="https://sp-ad-fa.audio.tidal.com/mediatracks/AAA/0.mp4?token=T" media="https://sp-ad-fa.audio.tidal.com/mediatracks/AAA/$Number$.mp4?token=T" startNumber="1"><SegmentTimeline><S d="176128" r="54"/><S d="103748"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>"#;
+
+    #[test]
+    fn dash_urls_are_xml_unescaped() {
+        let mpd = r#"<Representation id="FLAC,44100,16" codecs="flac"><SegmentTemplate initialization="https://x/0.mp4?Policy=a&amp;Signature=b&amp;Key-Pair-Id=c" media="https://x/$Number$.mp4?Policy=a&amp;Signature=b" startNumber="1"><SegmentTimeline><S d="4"/></SegmentTimeline></SegmentTemplate></Representation>"#;
+        let dash = parse_dash(mpd).expect("parses");
+        assert_eq!(dash.init, "https://x/0.mp4?Policy=a&Signature=b&Key-Pair-Id=c");
+        assert_eq!(dash.segments, ["https://x/1.mp4?Policy=a&Signature=b"]);
+    }
 
     #[test]
     fn dash_yields_the_init_header_and_every_segment_url() {
